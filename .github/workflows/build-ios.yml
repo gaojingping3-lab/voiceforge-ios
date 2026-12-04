@@ -46,7 +46,7 @@ jobs:
               plistlib.dump(data, f)
           PYEOF
 
-      - name: 写入原生键盘与巨魔云更新控制器
+      - name: 写入原生键盘与无403巨魔云更新控制器
         run: |
           cat << 'EOF' > ios/App/ViewController.swift
           import UIKit
@@ -83,7 +83,8 @@ jobs:
           class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UIScrollViewDelegate {
 
               private let defaultURLString = "https://voiceforge-pro.pages.dev/"
-              private let latestReleaseAPI = "https://api.github.com/repos/gaojingping3-lab/voiceforge-ios/releases/latest"
+              private let latestReleasePage = "https://github.com/gaojingping3-lab/voiceforge-ios/releases/latest"
+              private let ipaDownloadBase = "https://github.com/gaojingping3-lab/voiceforge-ios/releases/download"
               private let urlStorageKey = "VF_CUSTOM_APP_URL"
               private var webView: WKWebView!
               private var webViewBottomConstraint: NSLayoutConstraint!
@@ -200,19 +201,19 @@ jobs:
               }
 
               private func checkAppUpdate(manual: Bool) {
-                  guard let url = URL(string: latestReleaseAPI) else { return }
+                  guard let url = URL(string: latestReleasePage) else { return }
                   var req = URLRequest(url: url)
+                  req.httpMethod = "HEAD"
                   req.cachePolicy = .reloadIgnoringLocalCacheData
                   req.timeoutInterval = 12
-                  req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-                  req.setValue("VoiceForgePro-iOS/1.0", forHTTPHeaderField: "User-Agent")
+                  req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
 
-                  URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+                  URLSession.shared.dataTask(with: req) { [weak self] _, response, error in
                       guard let self = self else { return }
-                      let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
-                      guard error == nil, statusCode == 200, let data = data,
-                            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                            let tagName = json["tag_name"] as? String else {
+                      let httpResp = response as? HTTPURLResponse
+                      let statusCode = httpResp?.statusCode ?? 0
+                      guard error == nil, statusCode == 200,
+                            let finalURL = httpResp?.url else {
                           if manual {
                               let reason = error?.localizedDescription ?? "HTTP \(statusCode)"
                               DispatchQueue.main.async {
@@ -222,27 +223,25 @@ jobs:
                           return
                       }
 
-                      let notes = (json["body"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "包含最新优化与修复"
-                      let assets = (json["assets"] as? [[String: Any]]) ?? []
-                      let ipaURLStr = assets.first(where: { (($0["name"] as? String) ?? "").hasSuffix(".ipa") })?["browser_download_url"] as? String
-
+                      let tagName = finalURL.lastPathComponent
                       let remoteBuild = Int(tagName.split(separator: ".").last ?? "") ?? 0
                       let currentBuild = self.localBuildNumber()
+                      let ipaStr = "\(self.ipaDownloadBase)/\(tagName)/VoiceForgePro-TrollStore.ipa"
 
                       DispatchQueue.main.async {
-                          if remoteBuild > currentBuild, let ipaStr = ipaURLStr {
-                              self.promptTrollStoreUpdate(tag: tagName, notes: notes, ipaURLString: ipaStr)
+                          if remoteBuild > currentBuild {
+                              self.promptTrollStoreUpdate(tag: tagName, ipaURLString: ipaStr)
                           } else if manual {
-                              self.showSimpleAlert(title: "已是最新版本", message: "当前版本：v\(self.localVersionString())")
+                              self.showSimpleAlert(title: "已是最新版本", message: "当前版本：v\(self.localVersionString())\n云端最新：\(tagName)")
                           }
                       }
                   }.resume()
               }
 
-              private func promptTrollStoreUpdate(tag: String, notes: String, ipaURLString: String) {
+              private func promptTrollStoreUpdate(tag: String, ipaURLString: String) {
                   let alert = UIAlertController(
                       title: "发现新版本 \(tag)",
-                      message: notes,
+                      message: "当前版本：v\(localVersionString())\n点击下方按钮将自动拉起巨魔覆盖升级（不丢聊天记录）。",
                       preferredStyle: .alert
                   )
                   alert.addAction(UIAlertAction(title: "稍后再说", style: .cancel))
@@ -551,7 +550,7 @@ jobs:
           gh release delete "$TAG" -y || true
           gh release create "$TAG" VoiceForgePro-TrollStore.ipa \
             --title "VoiceForge Pro $TAG" \
-            --notes "修复云更新检测并支持一键拉起巨魔升级" \
+            --notes "改用网页重定向检测云更新，彻底免 403 限流" \
             --latest
 
       - name: 上传 IPA 产物
