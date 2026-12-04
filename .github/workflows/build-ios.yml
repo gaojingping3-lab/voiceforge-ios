@@ -1,4 +1,4 @@
-name: 构建 iOS 巨魔版 IPA (VoiceForge Pro)
+name: 构建 iOS 巨魔版 IPA (Lumi)
 
 on:
   workflow_dispatch:
@@ -20,15 +20,19 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v4
 
-      - name: 解压工程源码
+      - name: 解压工程源码并应用自定义图标
         run: |
           ZIP_FILE=$(ls -1 voiceforge-ios-trollstore-*.zip | tail -n 1)
           echo "Using $ZIP_FILE"
           unzip -qo "$ZIP_FILE" -d _src
           SUBDIR=$(find _src -maxdepth 2 -name "project.yml" -exec dirname {} \; | head -n 1)
           cp -R "$SUBDIR/ios" .
+          if [ -f "icon.png" ]; then
+            echo "Applying custom icon.png..."
+            sips -s format png -z 1024 1024 icon.png --out ios/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+          fi
 
-      - name: 写入版本号与巨魔拉起白名单
+      - name: 写入名称 Lumi、版本号与巨魔拉起白名单
         run: |
           python3 - << 'PYEOF'
           import plistlib, os
@@ -36,6 +40,7 @@ jobs:
           with open(p, "rb") as f:
               data = plistlib.load(f)
           run_num = os.environ.get("GITHUB_RUN_NUMBER", "1")
+          data["CFBundleDisplayName"] = "Lumi"
           data["CFBundleShortVersionString"] = f"1.0.{run_num}"
           data["CFBundleVersion"] = str(run_num)
           schemes = list(data.get("LSApplicationQueriesSchemes", []))
@@ -113,7 +118,7 @@ jobs:
                       notify: function(title, body, delaySeconds) {
                           try {
                               window.webkit.messageHandlers.notify.postMessage({
-                                  title: String(title || '乐乐大人专用'),
+                                  title: String(title || 'Lumi'),
                                   body: String(body || ''),
                                   delay: Number(delaySeconds || 1)
                               });
@@ -336,7 +341,7 @@ jobs:
                       triggerHaptic(style: style)
                   case "notify":
                       if let dict = message.body as? [String: Any] {
-                          let title = (dict["title"] as? String) ?? "乐乐大人专用"
+                          let title = (dict["title"] as? String) ?? "Lumi"
                           let body = (dict["body"] as? String) ?? ""
                           let delay = max(1.0, (dict["delay"] as? Double) ?? 1.0)
                           scheduleNotification(title: title, body: body, delay: delay)
@@ -395,7 +400,7 @@ jobs:
               }
 
               @objc private func showQuickMenu() {
-                  let sheet = UIAlertController(title: "原生快捷菜单 (v\(localVersionString()))", message: currentURL().absoluteString, preferredStyle: .actionSheet)
+                  let sheet = UIAlertController(title: "Lumi 快捷菜单 (v\(localVersionString()))", message: currentURL().absoluteString, preferredStyle: .actionSheet)
                   sheet.addAction(UIAlertAction(title: "检查 App 云更新", style: .default) { _ in
                       self.checkAppUpdate(manual: true)
                   })
@@ -406,7 +411,7 @@ jobs:
                       self.clearWebCacheAndReload()
                   })
                   sheet.addAction(UIAlertAction(title: "测试原生系统通知（3秒后）", style: .default) { _ in
-                      self.scheduleNotification(title: "乐乐大人专用", body: "原生系统通知通道已打通！", delay: 3)
+                      self.scheduleNotification(title: "Lumi", body: "原生系统通知通道已打通！", delay: 3)
                       self.triggerHaptic(style: "success")
                   })
                   sheet.addAction(UIAlertAction(title: "修改加载网址", style: .default) { _ in
@@ -488,7 +493,7 @@ jobs:
               MARKETING_VERSION: "1.0.${{ github.run_number }}"
               CURRENT_PROJECT_VERSION: "${{ github.run_number }}"
               INFOPLIST_FILE: ios/App/Info.plist
-              INFOPLIST_KEY_CFBundleDisplayName: 乐乐大人专用
+              INFOPLIST_KEY_CFBundleDisplayName: Lumi
               ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
               ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: "YES"
               ARCHS: "arm64"
@@ -549,8 +554,8 @@ jobs:
           TAG="v1.0.${{ github.run_number }}"
           gh release delete "$TAG" -y || true
           gh release create "$TAG" VoiceForgePro-TrollStore.ipa \
-            --title "VoiceForge Pro $TAG" \
-            --notes "改用网页重定向检测云更新，彻底免 403 限流" \
+            --title "Lumi $TAG" \
+            --notes "更名为 Lumi 并更换雅白磨砂声纹图标" \
             --latest
 
       - name: 上传 IPA 产物
