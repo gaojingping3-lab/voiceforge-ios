@@ -4,6 +4,9 @@ on:
   workflow_dispatch:
   push:
 
+permissions:
+  contents: write
+
 env:
   APP_NAME: VoiceForgePro
 
@@ -24,6 +27,333 @@ jobs:
           unzip -qo "$ZIP_FILE" -d _src
           SUBDIR=$(find _src -maxdepth 2 -name "project.yml" -exec dirname {} \; | head -n 1)
           cp -R "$SUBDIR/ios" .
+
+      - name: 升级原生丝滑键盘控制器
+        run: |
+          cat << 'EOF' > ios/App/ViewController.swift
+          import UIKit
+          import WebKit
+          import UserNotifications
+          import ObjectiveC
+
+          private final class InputAccessoryHackHelper: NSObject {
+              @objc var inputAccessoryView: AnyObject? { return nil }
+          }
+
+          private extension WKWebView {
+              func hideKeyboardAccessoryBar() {
+                  guard let target = scrollView.subviews.first(where: {
+                      String(describing: type(of: $0)).hasPrefix("WKContent")
+                  }) else { return }
+
+                  let noInputAccessoryViewClassName = "\(target.superclass!)_NoInputAccessoryView"
+                  var newClass: AnyClass? = NSClassFromString(noInputAccessoryViewClassName)
+                  if newClass == nil, let targetClass = object_getClass(target) {
+                      newClass = objc_allocateClassPair(targetClass, noInputAccessoryViewClassName.cString(using: .ascii)!, 0)
+                      if let nc = newClass {
+                          let method = class_getInstanceMethod(InputAccessoryHackHelper.self, #selector(getter: InputAccessoryHackHelper.inputAccessoryView))!
+                          class_addMethod(nc, #selector(getter: InputAccessoryHackHelper.inputAccessoryView), method_getImplementation(method), method_getTypeEncoding(method))
+                          objc_registerClassPair(nc)
+                      }
+                  }
+                  if let nc = newClass {
+                      object_setClass(target, nc)
+                  }
+              }
+          }
+
+          class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UIScrollViewDelegate {
+
+              private let defaultURLString = "https://voiceforge-pro.pages.dev/"
+              private let urlStorageKey = "VF_CUSTOM_APP_URL"
+              private var webView: WKWebView!
+              private var webViewBottomConstraint: NSLayoutConstraint!
+
+              override func viewDidLoad() {
+                  super.viewDidLoad()
+                  view.backgroundColor = UIColor(red: 0.949, green: 0.949, blue: 0.969, alpha: 1.0)
+
+                  let config = WKWebViewConfiguration()
+                  config.allowsInlineMediaPlayback = true
+                  config.mediaTypesRequiringUserActionForPlayback = []
+                  config.allowsPictureInPictureMediaPlayback = true
+                  config.websiteDataStore = .default()
+
+                  let ucc = WKUserContentController()
+                  ucc.add(self, name: "haptic")
+                  ucc.add(self, name: "notify")
+                  ucc.add(self, name: "reload")
+
+                  let bridgeJS = """
+                  window.VoiceForgeNative = {
+                      isNativeApp: true,
+                      haptic: function(style) {
+                          try { window.webkit.messageHandlers.haptic.postMessage(style || 'light'); } catch (e) {}
+                      },
+                      notify: function(title, body, delaySeconds) {
+                          try {
+                              window.webkit.messageHandlers.notify.postMessage({
+                                  title: String(title || '乐乐大人专用'),
+                                  body: String(body || ''),
+                                  delay: Number(delaySeconds || 1)
+                              });
+                          } catch (e) {}
+                      },
+                      reload: function(hard) {
+                          try { window.webkit.messageHandlers.reload.postMessage(hard ? 'hard' : 'normal'); } catch (e) {}
+                      }
+                  };
+                  (function injectNativeKbStyle() {
+                      var style = document.createElement('style');
+                      style.textContent = `
+                          body.kb-open:not(.chat-fullscreen) .app-shell {
+                              position: relative !important;
+                              top: 0 !important;
+                              height: 100% !important;
+                          }
+                          body.native-kb-open:not(.chat-fullscreen) nav.ios-tabbar,
+                          body.native-kb-open:not(.chat-fullscreen) #single-voice-bar,
+                          body.native-kb-open:not(.chat-fullscreen) #role-card {
+                              display: none !important;
+                          }
+                          body.native-kb-open:not(.chat-fullscreen) main.ios-main {
+                              padding-bottom: 0 !important;
+                          }
+                          body.native-kb-open .chat-input-bar {
+                              padding-bottom: 8px !important;
+                          }
+                      `;
+                      (document.head || document.documentElement).appendChild(style);
+                  })();
+                  """
+                  ucc.addUserScript(WKUserScript(source: bridgeJS, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+                  config.userContentController = ucc
+
+                  webView = WKWebView(frame: .zero, configuration: config)
+                  webView.translatesAutoresizingMaskIntoConstraints = false
+                  webView.navigationDelegate = self
+                  webView.uiDelegate = self
+                  webView.isOpaque = false
+                  webView.backgroundColor = .clear
+                  webView.scrollView.backgroundColor = .clear
+                  webView.scrollView.contentInsetAdjustmentBehavior = .never
+                  webView.scrollView.bounces = false
+                  webView.scrollView.isScrollEnabled = false
+                  webView.scrollView.delegate = self
+                  webView.allowsBackForwardNavigationGestures = true
+                  webView.hideKeyboardAccessoryBar()
+
+                  view.addSubview(webView)
+                  webViewBottomConstraint = webView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+                  NSLayoutConstraint.activate([
+                      webView.topAnchor.constraint(equalTo: view.topAnchor),
+                      webViewBottomConstraint,
+                      webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                      webView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+                  ])
+
+                  NotificationCenter.default.addObserver(self, selector: #selector(handleKeyboardWillChange(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+                  NotificationCenter.default.addObserver(self, selector: #selector(handleKeyboardWillHide(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
+
+                  let menuTap = UITapGestureRecognizer(target: self, action: #selector(showQuickMenu))
+                  menuTap.numberOfTouchesRequired = 3
+                  menuTap.numberOfTapsRequired = 2
+                  webView.addGestureRecognizer(menuTap)
+
+                  loadMainPage(ignoreCache: false)
+              }
+
+              deinit {
+                  NotificationCenter.default.removeObserver(self)
+              }
+
+              func scrollViewDidScroll(_ scrollView: UIScrollView) {
+                  if scrollView === webView.scrollView && scrollView.contentOffset != .zero {
+                      scrollView.contentOffset = .zero
+                  }
+              }
+
+              @objc private func handleKeyboardWillChange(_ note: Notification) {
+                  guard let info = note.userInfo,
+                        let endFrame = info[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+                  let converted = view.convert(endFrame, from: nil)
+                  let overlap = max(0, view.bounds.maxY - converted.minY)
+                  let duration = (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+                  let curveRaw = (info[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt) ?? 7
+                  let options = UIView.AnimationOptions(rawValue: (curveRaw << 16) | UIView.AnimationOptions.beginFromCurrentState.rawValue)
+
+                  let isOpening = overlap > 20
+                  webView.evaluateJavaScript("""
+                      document.body.classList.toggle('native-kb-open', \(isOpening ? "true" : "false"));
+                      document.body.classList.remove('kb-open');
+                      if (\(isOpening ? "true" : "false")) {
+                          var m = document.getElementById('chat-messages');
+                          if (m) m.scrollTop = m.scrollHeight;
+                      }
+                  """, completionHandler: nil)
+
+                  webViewBottomConstraint.constant = -overlap
+                  UIView.animate(withDuration: duration, delay: 0, options: options, animations: {
+                      self.view.layoutIfNeeded()
+                  }, completion: nil)
+              }
+
+              @objc private func handleKeyboardWillHide(_ note: Notification) {
+                  guard let info = note.userInfo else { return }
+                  let duration = (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+                  let curveRaw = (info[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt) ?? 7
+                  let options = UIView.AnimationOptions(rawValue: (curveRaw << 16) | UIView.AnimationOptions.beginFromCurrentState.rawValue)
+
+                  webView.evaluateJavaScript("document.body.classList.remove('native-kb-open','kb-open');", completionHandler: nil)
+                  webViewBottomConstraint.constant = 0
+                  UIView.animate(withDuration: duration, delay: 0, options: options, animations: {
+                      self.view.layoutIfNeeded()
+                  }, completion: nil)
+              }
+
+              private func currentURL() -> URL {
+                  let saved = UserDefaults.standard.string(forKey: urlStorageKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                  if let s = saved, !s.isEmpty, let u = URL(string: s) {
+                      return u
+                  }
+                  return URL(string: defaultURLString)!
+              }
+
+              private func loadMainPage(ignoreCache: Bool) {
+                  var req = URLRequest(url: currentURL())
+                  req.cachePolicy = ignoreCache ? .reloadIgnoringLocalAndRemoteCacheData : .useProtocolCachePolicy
+                  webView.load(req)
+              }
+
+              func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+                  switch message.name {
+                  case "haptic":
+                      let style = (message.body as? String) ?? "light"
+                      triggerHaptic(style: style)
+                  case "notify":
+                      if let dict = message.body as? [String: Any] {
+                          let title = (dict["title"] as? String) ?? "乐乐大人专用"
+                          let body = (dict["body"] as? String) ?? ""
+                          let delay = max(1.0, (dict["delay"] as? Double) ?? 1.0)
+                          scheduleNotification(title: title, body: body, delay: delay)
+                      }
+                  case "reload":
+                      let mode = (message.body as? String) ?? "normal"
+                      if mode == "hard" {
+                          clearWebCacheAndReload()
+                      } else {
+                          loadMainPage(ignoreCache: true)
+                      }
+                  default:
+                      break
+                  }
+              }
+
+              private func triggerHaptic(style: String) {
+                  DispatchQueue.main.async {
+                      switch style {
+                      case "medium":
+                          UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                      case "heavy":
+                          UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                      case "success":
+                          UINotificationFeedbackGenerator().notificationOccurred(.success)
+                      case "error":
+                          UINotificationFeedbackGenerator().notificationOccurred(.error)
+                      case "heartbeat":
+                          let gen = UIImpactFeedbackGenerator(style: .medium)
+                          gen.prepare()
+                          gen.impactOccurred()
+                          DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                          }
+                      default:
+                          UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                      }
+                  }
+              }
+
+              private func scheduleNotification(title: String, body: String, delay: Double) {
+                  let content = UNMutableNotificationContent()
+                  content.title = title
+                  content.body = body
+                  content.sound = .default
+                  let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
+                  let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: trigger)
+                  UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+              }
+
+              private func clearWebCacheAndReload() {
+                  let types: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
+                  WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: .distantPast) { [weak self] in
+                      self?.loadMainPage(ignoreCache: true)
+                  }
+              }
+
+              @objc private func showQuickMenu() {
+                  let sheet = UIAlertController(title: "原生快捷菜单", message: currentURL().absoluteString, preferredStyle: .actionSheet)
+                  sheet.addAction(UIAlertAction(title: "刷新页面", style: .default) { _ in
+                      self.loadMainPage(ignoreCache: true)
+                  })
+                  sheet.addAction(UIAlertAction(title: "清网页缓存并刷新（不删聊天记录）", style: .default) { _ in
+                      self.clearWebCacheAndReload()
+                  })
+                  sheet.addAction(UIAlertAction(title: "测试原生系统通知（3秒后）", style: .default) { _ in
+                      self.scheduleNotification(title: "乐乐大人专用", body: "原生系统通知通道已打通！", delay: 3)
+                      self.triggerHaptic(style: "success")
+                  })
+                  sheet.addAction(UIAlertAction(title: "修改加载网址", style: .default) { _ in
+                      let alert = UIAlertController(title: "设置网址", message: nil, preferredStyle: .alert)
+                      alert.addTextField { tf in
+                          tf.text = self.currentURL().absoluteString
+                          tf.keyboardType = .URL
+                      }
+                      alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+                      alert.addAction(UIAlertAction(title: "保存并打开", style: .default) { _ in
+                          if let urlStr = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines), !urlStr.isEmpty {
+                              UserDefaults.standard.set(urlStr, forKey: self.urlStorageKey)
+                              self.loadMainPage(ignoreCache: true)
+                          }
+                      })
+                      self.present(alert, animated: true)
+                  })
+                  sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+                  if let pop = sheet.popoverPresentationController {
+                      pop.sourceView = view
+                      pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+                  }
+                  present(sheet, animated: true)
+              }
+
+              func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+                  let ac = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+                  ac.addAction(UIAlertAction(title: "好", style: .default) { _ in completionHandler() })
+                  present(ac, animated: true)
+              }
+
+              func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+                  let ac = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+                  ac.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(false) })
+                  ac.addAction(UIAlertAction(title: "确定", style: .default) { _ in completionHandler(true) })
+                  present(ac, animated: true)
+              }
+
+              func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+                  let ac = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+                  ac.addTextField { $0.text = defaultText }
+                  ac.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(nil) })
+                  ac.addAction(UIAlertAction(title: "确定", style: .default) { _ in completionHandler(ac.textFields?.first?.text) })
+                  present(ac, animated: true)
+              }
+
+              func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+                  if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
+                      webView.load(URLRequest(url: url))
+                  }
+                  return nil
+              }
+          }
+          EOF
 
       - name: 生成精简 project.yml
         run: |
@@ -104,6 +434,13 @@ jobs:
           zip -qr "../VoiceForgePro-TrollStore.ipa" Payload
           cd ..
           ls -lh VoiceForgePro-TrollStore.ipa
+
+      - name: 发布裸 IPA 直链 (Release)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete latest -y || true
+          gh release create latest VoiceForgePro-TrollStore.ipa --title "VoiceForge Pro 巨魔最新版" --notes "原生丝滑键盘动画版"
 
       - name: 上传 IPA 产物
         uses: actions/upload-artifact@v4
