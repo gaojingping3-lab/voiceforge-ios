@@ -28,7 +28,25 @@ jobs:
           SUBDIR=$(find _src -maxdepth 2 -name "project.yml" -exec dirname {} \; | head -n 1)
           cp -R "$SUBDIR/ios" .
 
-      - name: 升级原生丝滑键盘控制器
+      - name: 写入版本号与巨魔拉起白名单
+        run: |
+          python3 - << 'PYEOF'
+          import plistlib, os
+          p = "ios/App/Info.plist"
+          with open(p, "rb") as f:
+              data = plistlib.load(f)
+          run_num = os.environ.get("GITHUB_RUN_NUMBER", "1")
+          data["CFBundleShortVersionString"] = f"1.0.{run_num}"
+          data["CFBundleVersion"] = str(run_num)
+          schemes = list(data.get("LSApplicationQueriesSchemes", []))
+          if "apple-magnifier" not in schemes:
+              schemes.append("apple-magnifier")
+          data["LSApplicationQueriesSchemes"] = schemes
+          with open(p, "wb") as f:
+              plistlib.dump(data, f)
+          PYEOF
+
+      - name: 写入原生键盘与巨魔云更新控制器
         run: |
           cat << 'EOF' > ios/App/ViewController.swift
           import UIKit
@@ -65,6 +83,7 @@ jobs:
           class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UIScrollViewDelegate {
 
               private let defaultURLString = "https://voiceforge-pro.pages.dev/"
+              private let latestReleaseAPI = "https://api.github.com/repos/gaojingping3-lab/voiceforge-ios/releases/latest"
               private let urlStorageKey = "VF_CUSTOM_APP_URL"
               private var webView: WKWebView!
               private var webViewBottomConstraint: NSLayoutConstraint!
@@ -161,10 +180,94 @@ jobs:
                   webView.addGestureRecognizer(menuTap)
 
                   loadMainPage(ignoreCache: false)
+
+                  // 启动后 2 秒静默检查云更新
+                  DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                      self?.checkAppUpdate(manual: false)
+                  }
               }
 
               deinit {
                   NotificationCenter.default.removeObserver(self)
+              }
+
+              private func localVersionString() -> String {
+                  return (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0"
+              }
+
+              private func localBuildNumber() -> Int {
+                  let raw = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "0"
+                  return Int(raw) ?? 0
+              }
+
+              private func checkAppUpdate(manual: Bool) {
+                  guard let url = URL(string: latestReleaseAPI) else { return }
+                  var req = URLRequest(url: url)
+                  req.cachePolicy = .reloadIgnoringLocalCacheData
+                  req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+
+                  URLSession.shared.dataTask(with: req) { [weak self] data, _, error in
+                      guard let self = self else { return }
+                      guard error == nil, let data = data,
+                            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                            let tagName = json["tag_name"] as? String else {
+                          if manual {
+                              DispatchQueue.main.async {
+                                  self.showSimpleAlert(title: "检查失败", message: "暂时连不上 GitHub，请稍后再试。")
+                              }
+                          }
+                          return
+                      }
+
+                      let notes = (json["body"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "包含最新优化与修复"
+                      let assets = (json["assets"] as? [[String: Any]]) ?? []
+                      let ipaURLStr = assets.first(where: { (($0["name"] as? String) ?? "").hasSuffix(".ipa") })?["browser_download_url"] as? String
+
+                      // 从 v1.0.5 提取最后的构建号 5
+                      let remoteBuild = Int(tagName.split(separator: ".").last ?? "") ?? 0
+                      let currentBuild = self.localBuildNumber()
+
+                      DispatchQueue.main.async {
+                          if remoteBuild > currentBuild, let ipaStr = ipaURLStr {
+                              self.promptTrollStoreUpdate(tag: tagName, notes: notes, ipaURLString: ipaStr)
+                          } else if manual {
+                              self.showSimpleAlert(title: "已是最新版本", message: "当前版本：v\(self.localVersionString())")
+                          }
+                      }
+                  }.resume()
+              }
+
+              private func promptTrollStoreUpdate(tag: String, notes: String, ipaURLString: String) {
+                  let alert = UIAlertController(
+                      title: "发现新版本 \(tag)",
+                      message: notes,
+                      preferredStyle: .alert
+                  )
+                  alert.addAction(UIAlertAction(title: "稍后再说", style: .cancel))
+                  alert.addAction(UIAlertAction(title: "一键跳巨魔更新", style: .default) { _ in
+                      self.openInTrollStore(ipaURLString: ipaURLString)
+                  })
+                  present(alert, animated: true)
+              }
+
+              private func openInTrollStore(ipaURLString: String) {
+                  let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+                  let encoded = ipaURLString.addingPercentEncoding(withAllowedCharacters: allowed) ?? ipaURLString
+                  if let trollURL = URL(string: "apple-magnifier://install?url=\(encoded)") {
+                      UIApplication.shared.open(trollURL, options: [:]) { success in
+                          if !success, let fallback = URL(string: ipaURLString) {
+                              UIApplication.shared.open(fallback, options: [:], completionHandler: nil)
+                          }
+                      }
+                  } else if let fallback = URL(string: ipaURLString) {
+                      UIApplication.shared.open(fallback, options: [:], completionHandler: nil)
+                  }
+              }
+
+              private func showSimpleAlert(title: String, message: String) {
+                  let ac = UIAlertController(title: title, message: message, preferredStyle: .alert)
+                  ac.addAction(UIAlertAction(title: "好", style: .default))
+                  present(ac, animated: true)
               }
 
               func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -291,7 +394,10 @@ jobs:
               }
 
               @objc private func showQuickMenu() {
-                  let sheet = UIAlertController(title: "原生快捷菜单", message: currentURL().absoluteString, preferredStyle: .actionSheet)
+                  let sheet = UIAlertController(title: "原生快捷菜单 (v\(localVersionString()))", message: currentURL().absoluteString, preferredStyle: .actionSheet)
+                  sheet.addAction(UIAlertAction(title: "检查 App 云更新", style: .default) { _ in
+                      self.checkAppUpdate(manual: true)
+                  })
                   sheet.addAction(UIAlertAction(title: "刷新页面", style: .default) { _ in
                       self.loadMainPage(ignoreCache: true)
                   })
@@ -378,8 +484,8 @@ jobs:
               DEVELOPMENT_TEAM: ""
               PRODUCT_BUNDLE_IDENTIFIER: com.gaojingping.voiceforgepro
               PRODUCT_NAME: VoiceForgePro
-              MARKETING_VERSION: "1.0.0"
-              CURRENT_PROJECT_VERSION: "1"
+              MARKETING_VERSION: "1.0.${{ github.run_number }}"
+              CURRENT_PROJECT_VERSION: "${{ github.run_number }}"
               INFOPLIST_FILE: ios/App/Info.plist
               INFOPLIST_KEY_CFBundleDisplayName: 乐乐大人专用
               ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -435,12 +541,16 @@ jobs:
           cd ..
           ls -lh VoiceForgePro-TrollStore.ipa
 
-      - name: 发布裸 IPA 直链 (Release)
+      - name: 发布带版本号的裸 IPA (Release)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release delete latest -y || true
-          gh release create latest VoiceForgePro-TrollStore.ipa --title "VoiceForge Pro 巨魔最新版" --notes "原生丝滑键盘动画版"
+          TAG="v1.0.${{ github.run_number }}"
+          gh release delete "$TAG" -y || true
+          gh release create "$TAG" VoiceForgePro-TrollStore.ipa \
+            --title "VoiceForge Pro $TAG" \
+            --notes "支持启动自动查云更新 + 一键拉起巨魔覆盖升级" \
+            --latest
 
       - name: 上传 IPA 产物
         uses: actions/upload-artifact@v4
