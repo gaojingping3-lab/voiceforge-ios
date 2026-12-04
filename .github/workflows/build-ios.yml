@@ -47,6 +47,7 @@ jobs:
           if "apple-magnifier" not in schemes:
               schemes.append("apple-magnifier")
           data["LSApplicationQueriesSchemes"] = schemes
+          data["CADisableMinimumFrameDurationOnPhone"] = True
           with open(p, "wb") as f:
               plistlib.dump(data, f)
           PYEOF
@@ -93,6 +94,10 @@ jobs:
               private let urlStorageKey = "VF_CUSTOM_APP_URL"
               private var webView: WKWebView!
               private var webViewBottomConstraint: NSLayoutConstraint!
+              private let lightImpact = UIImpactFeedbackGenerator(style: .light)
+              private let mediumImpact = UIImpactFeedbackGenerator(style: .medium)
+              private let heavyImpact = UIImpactFeedbackGenerator(style: .heavy)
+              private let notifFeedback = UINotificationFeedbackGenerator()
 
               override func viewDidLoad() {
                   super.viewDidLoad()
@@ -158,9 +163,10 @@ jobs:
                   webView.translatesAutoresizingMaskIntoConstraints = false
                   webView.navigationDelegate = self
                   webView.uiDelegate = self
-                  webView.isOpaque = false
-                  webView.backgroundColor = .clear
-                  webView.scrollView.backgroundColor = .clear
+                  webView.isOpaque = true
+                  let opaqueBg = UIColor(red: 0.949, green: 0.949, blue: 0.969, alpha: 1.0)
+                  webView.backgroundColor = opaqueBg
+                  webView.scrollView.backgroundColor = opaqueBg
                   webView.scrollView.contentInsetAdjustmentBehavior = .never
                   webView.scrollView.bounces = false
                   webView.scrollView.isScrollEnabled = false
@@ -183,7 +189,12 @@ jobs:
                   let menuTap = UITapGestureRecognizer(target: self, action: #selector(showQuickMenu))
                   menuTap.numberOfTouchesRequired = 3
                   menuTap.numberOfTapsRequired = 2
+                  menuTap.cancelsTouchesInView = false
+                  menuTap.delaysTouchesBegan = false
                   webView.addGestureRecognizer(menuTap)
+
+                  lightImpact.prepare()
+                  mediumImpact.prepare()
 
                   loadMainPage(ignoreCache: false)
 
@@ -362,22 +373,26 @@ jobs:
                   DispatchQueue.main.async {
                       switch style {
                       case "medium":
-                          UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                          self.mediumImpact.impactOccurred()
+                          self.mediumImpact.prepare()
                       case "heavy":
-                          UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                          self.heavyImpact.impactOccurred()
+                          self.heavyImpact.prepare()
                       case "success":
-                          UINotificationFeedbackGenerator().notificationOccurred(.success)
+                          self.notifFeedback.notificationOccurred(.success)
+                          self.notifFeedback.prepare()
                       case "error":
-                          UINotificationFeedbackGenerator().notificationOccurred(.error)
+                          self.notifFeedback.notificationOccurred(.error)
+                          self.notifFeedback.prepare()
                       case "heartbeat":
-                          let gen = UIImpactFeedbackGenerator(style: .medium)
-                          gen.prepare()
-                          gen.impactOccurred()
+                          self.mediumImpact.impactOccurred()
                           DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                              self.lightImpact.impactOccurred()
+                              self.lightImpact.prepare()
                           }
                       default:
-                          UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                          self.lightImpact.impactOccurred()
+                          self.lightImpact.prepare()
                       }
                   }
               }
