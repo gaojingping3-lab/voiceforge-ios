@@ -23,7 +23,50 @@ jobs:
           echo "Using $ZIP_FILE"
           unzip -qo "$ZIP_FILE" -d _src
           SUBDIR=$(find _src -maxdepth 2 -name "project.yml" -exec dirname {} \; | head -n 1)
-          cp -R "$SUBDIR/project.yml" "$SUBDIR/ios" .
+          cp -R "$SUBDIR/ios" .
+
+      - name: 生成精简 project.yml
+        run: |
+          cat << 'EOF' > project.yml
+          name: VoiceForgePro
+          options:
+            bundleIdPrefix: com.gaojingping
+            deploymentTarget:
+              iOS: "14.0"
+            createIntermediateGroups: true
+            generateEmptyDirectories: true
+            developmentLanguage: zh-Hans
+          settings:
+            base:
+              SWIFT_VERSION: "5.0"
+              TARGETED_DEVICE_FAMILY: "1,2"
+              IPHONEOS_DEPLOYMENT_TARGET: "14.0"
+              ENABLE_BITCODE: "NO"
+              CODE_SIGNING_ALLOWED: "NO"
+              CODE_SIGNING_REQUIRED: "NO"
+              CODE_SIGN_IDENTITY: ""
+              DEVELOPMENT_TEAM: ""
+              PRODUCT_BUNDLE_IDENTIFIER: com.gaojingping.voiceforgepro
+              PRODUCT_NAME: VoiceForgePro
+              MARKETING_VERSION: "1.0.0"
+              CURRENT_PROJECT_VERSION: "1"
+              INFOPLIST_FILE: ios/App/Info.plist
+              INFOPLIST_KEY_CFBundleDisplayName: 乐乐大人专用
+              ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+              ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: "YES"
+              ARCHS: "arm64"
+              ONLY_ACTIVE_ARCH: "NO"
+              ENABLE_TESTABILITY: "NO"
+              SWIFT_OPTIMIZATION_LEVEL: "-Osize"
+          targets:
+            VoiceForgePro:
+              type: application
+              platform: iOS
+              sources:
+                - path: ios/App
+                - path: ios/Assets.xcassets
+              scheme: {}
+          EOF
 
       - name: 安装 XcodeGen
         run: brew install xcodegen
