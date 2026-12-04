@@ -181,7 +181,6 @@ jobs:
 
                   loadMainPage(ignoreCache: false)
 
-                  // 启动后 2 秒静默检查云更新
                   DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
                       self?.checkAppUpdate(manual: false)
                   }
@@ -204,16 +203,20 @@ jobs:
                   guard let url = URL(string: latestReleaseAPI) else { return }
                   var req = URLRequest(url: url)
                   req.cachePolicy = .reloadIgnoringLocalCacheData
+                  req.timeoutInterval = 12
                   req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+                  req.setValue("VoiceForgePro-iOS/1.0", forHTTPHeaderField: "User-Agent")
 
-                  URLSession.shared.dataTask(with: req) { [weak self] data, _, error in
+                  URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
                       guard let self = self else { return }
-                      guard error == nil, let data = data,
+                      let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+                      guard error == nil, statusCode == 200, let data = data,
                             let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                             let tagName = json["tag_name"] as? String else {
                           if manual {
+                              let reason = error?.localizedDescription ?? "HTTP \(statusCode)"
                               DispatchQueue.main.async {
-                                  self.showSimpleAlert(title: "检查失败", message: "暂时连不上 GitHub，请稍后再试。")
+                                  self.showSimpleAlert(title: "检查失败", message: "暂时连不上 GitHub（\(reason)）")
                               }
                           }
                           return
@@ -223,7 +226,6 @@ jobs:
                       let assets = (json["assets"] as? [[String: Any]]) ?? []
                       let ipaURLStr = assets.first(where: { (($0["name"] as? String) ?? "").hasSuffix(".ipa") })?["browser_download_url"] as? String
 
-                      // 从 v1.0.5 提取最后的构建号 5
                       let remoteBuild = Int(tagName.split(separator: ".").last ?? "") ?? 0
                       let currentBuild = self.localBuildNumber()
 
@@ -549,7 +551,7 @@ jobs:
           gh release delete "$TAG" -y || true
           gh release create "$TAG" VoiceForgePro-TrollStore.ipa \
             --title "VoiceForge Pro $TAG" \
-            --notes "支持启动自动查云更新 + 一键拉起巨魔覆盖升级" \
+            --notes "修复云更新检测并支持一键拉起巨魔升级" \
             --latest
 
       - name: 上传 IPA 产物
